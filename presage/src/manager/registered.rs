@@ -239,14 +239,14 @@ impl<S: Store> Manager<S, Registered> {
     /// Returns a clone of a cached push service (with credentials).
     ///
     /// If no service is yet cached, it will create and cache one.
-    fn identified_push_service(&self) -> PushService {
+    pub(super) fn identified_push_service(&self) -> PushService {
         self.state.identified_push_service()
     }
 
     /// Returns a clone of a cached push service (without credentials).
     ///
     /// If no service is yet cached, it will create and cache one.
-    fn unidentified_push_service(&self) -> PushService {
+    pub(super) fn unidentified_push_service(&self) -> PushService {
         self.state
             .unidentified_push_service
             .get_or_init(|| PushService::new(self.state.servers(), None, crate::USER_AGENT))

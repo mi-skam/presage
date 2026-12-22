@@ -12,7 +12,7 @@ use rand::{
     distr::{Alphanumeric, SampleString},
     rng, RngCore,
 };
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 use url::Url;
 
 use crate::manager::registered::RegistrationData;
@@ -62,6 +62,24 @@ impl<S: Store> Manager<S, Linking> {
     /// }
     /// ```
     pub async fn link_secondary_device(
+        store: S,
+        signal_servers: SignalServers,
+        device_name: String,
+        provisioning_link_channel: oneshot::Sender<Url>,
+    ) -> Result<Manager<S, Registered>, Error<S::Error>> {
+        let manager = Self::link_before_group_sync(
+            store,
+            signal_servers,
+            device_name,
+            provisioning_link_channel,
+        )
+        .await?;
+        manager.sync_linked_groups().await;
+        Ok(manager)
+    }
+
+    /// Register first so a time-sensitive transfer can run before `sync_linked_groups`.
+    pub async fn link_before_group_sync(
         mut store: S,
         signal_servers: SignalServers,
         device_name: String,
@@ -95,7 +113,6 @@ impl<S: Store> Manager<S, Linking> {
             ),
             async move {
                 if let Some(SecondaryDeviceProvisioning::Url(url)) = rx.next().await {
-                    debug!("generating qrcode from provisioning link: {}", &url);
                     if provisioning_link_channel.send(url).is_err() {
                         return Err(Error::LinkingError);
                     }
@@ -190,16 +207,21 @@ impl<S: Store> Manager<S, Linking> {
                     state: registered,
                 };
 
-                if let Err(error) = Box::pin(manager.sync_from_storage_service()).await {
-                    warn!(%error, "failed to sync from the storage service");
-                }
-
                 Ok(manager)
             }
             Err(e) => {
                 store.clear_registration().await?;
                 Err(e)
             }
+        }
+    }
+}
+
+impl<S: Store> Manager<S, Registered> {
+    /// Best-effort group sync after the link-time transfer.
+    pub async fn sync_linked_groups(&self) {
+        if let Err(error) = Box::pin(self.sync_from_storage_service()).await {
+            warn!(%error, "failed to sync groups from the storage service");
         }
     }
 }
