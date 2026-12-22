@@ -2,6 +2,8 @@
 
 use std::{fmt, future::Future, ops::RangeBounds};
 
+use chrono::{DateTime, Utc};
+
 use libsignal_service::{
     content::{ContentBody, Metadata},
     groups_v2::Timer,
@@ -24,9 +26,13 @@ use libsignal_service::{
 use serde::{Deserialize, Serialize};
 use tracing::trace;
 
+mod stories;
+
+pub use stories::StoriesStore;
+
 use crate::{
     manager::RegistrationData,
-    model::{contacts::Contact, groups::Group},
+    model::{contacts::Contact, groups::Group, settings::Settings},
     AvatarBytes,
 };
 
@@ -112,10 +118,19 @@ pub trait StateStore {
         certificate: &SenderCertificate,
     ) -> impl Future<Output = Result<(), Self::StateStoreError>>;
 
+    fn load_settings(
+        &self,
+    ) -> impl Future<Output = Result<Option<Settings>, Self::StateStoreError>>;
+
+    fn save_settings(
+        &mut self,
+        settings: &Settings,
+    ) -> impl Future<Output = Result<(), Self::StateStoreError>> + Send;
+
     /// Returns whether this store contains registration data or not
     fn is_registered(&self) -> impl Future<Output = bool>;
 
-    /// Clear registration data (including keys), but keep received messages, groups and contacts.
+    /// Clear all account state (registration, keys, settings), but keep received messages, groups and contacts.
     fn clear_registration(&mut self) -> impl Future<Output = Result<(), Self::StateStoreError>>;
 
     fn fetch_master_key(
@@ -324,17 +339,35 @@ pub trait ContentsStore: Send + Sync {
         master_key: GroupMasterKeyBytes,
     ) -> impl Future<Output = Result<bool, Self::ContentsStoreError>>;
 
-    /// Save a group avatar in the cache
+    /// Mark a contact or group as blocked, or unblock it.
+    fn set_blocked(
+        &mut self,
+        thread: &Thread,
+        blocked: bool,
+    ) -> impl Future<Output = Result<(), Self::ContentsStoreError>>;
+
+    /// Whether a contact or group is [blocked](Self::set_blocked).
+    fn is_blocked(
+        &self,
+        thread: &Thread,
+    ) -> impl Future<Output = Result<bool, Self::ContentsStoreError>>;
+
+    /// All blocked contacts and groups.
+    fn blocked(&self) -> impl Future<Output = Result<Vec<Thread>, Self::ContentsStoreError>>;
+
+    /// Save a group avatar in the cache, with the path it was fetched from.
     fn save_group_avatar(
         &self,
         master_key: GroupMasterKeyBytes,
+        path: &str,
         avatar: &AvatarBytes,
     ) -> impl Future<Output = Result<(), Self::ContentsStoreError>>;
 
-    /// Retrieve a group avatar from the cache.
+    /// Retrieve a group avatar from the cache, if it was fetched from `path`.
     fn group_avatar(
         &self,
         master_key: GroupMasterKeyBytes,
+        path: &str,
     ) -> impl Future<Output = Result<Option<AvatarBytes>, Self::ContentsStoreError>>;
 
     // Profiles
@@ -352,12 +385,13 @@ pub trait ContentsStore: Send + Sync {
         service_id: &ServiceId,
     ) -> impl Future<Output = Result<Option<ProfileKey>, Self::ContentsStoreError>> + Send;
 
-    /// Save a profile by [Uuid] and [ProfileKey].
+    /// Save a profile by [Uuid] and [ProfileKey], with the time it was fetched.
     fn save_profile(
         &mut self,
         uuid: Uuid,
         key: ProfileKey,
         profile: Profile,
+        fetched_at: DateTime<Utc>,
     ) -> impl Future<Output = Result<(), Self::ContentsStoreError>>;
 
     /// Retrieve a profile by [Uuid] and [ProfileKey].
@@ -367,19 +401,28 @@ pub trait ContentsStore: Send + Sync {
         key: ProfileKey,
     ) -> impl Future<Output = Result<Option<Profile>, Self::ContentsStoreError>>;
 
-    /// Save a profile avatar by [Uuid] and [ProfileKey].
+    /// When the profile by [Uuid] and [ProfileKey] was fetched.
+    fn profile_fetched_at(
+        &self,
+        uuid: Uuid,
+        key: ProfileKey,
+    ) -> impl Future<Output = Result<Option<DateTime<Utc>>, Self::ContentsStoreError>>;
+
+    /// Save a profile avatar by [Uuid] and [ProfileKey], with the path it was fetched from.
     fn save_profile_avatar(
         &mut self,
         uuid: Uuid,
         key: ProfileKey,
-        profile: &AvatarBytes,
+        path: &str,
+        avatar: &AvatarBytes,
     ) -> impl Future<Output = Result<(), Self::ContentsStoreError>>;
 
-    /// Retrieve a profile avatar by [Uuid] and [ProfileKey].
+    /// Retrieve a profile avatar by [Uuid] and [ProfileKey], if it was fetched from `path`.
     fn profile_avatar(
         &self,
         uuid: Uuid,
         key: ProfileKey,
+        path: &str,
     ) -> impl Future<Output = Result<Option<AvatarBytes>, Self::ContentsStoreError>>;
 
     // Stickers
@@ -432,6 +475,7 @@ pub trait ContentsStore: Send + Sync {
 pub trait Store:
     StateStore<StateStoreError = Self::Error>
     + ContentsStore<ContentsStoreError = Self::Error>
+    + StoriesStore
     + Send
     + Sync
     + Clone
@@ -463,6 +507,10 @@ pub trait Store:
     fn aci_protocol_store(&self) -> Self::AciStore;
 
     fn pni_protocol_store(&self) -> Self::PniStore;
+
+    fn close(&self) -> impl Future<Output = Result<(), Self::Error>> {
+        std::future::ready(Ok(()))
+    }
 }
 
 /// A thread specifies where a message was sent, either to or from a contact or in a group.
